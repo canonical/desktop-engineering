@@ -25,11 +25,11 @@ runs:
     - name: Speed up dpkg
       uses: canonical/desktop-engineering/gh-actions/common/dpkg-install-speedup@main
     - name: Checkout code
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
       with:
         token: ${{ github.token }}
     - name: Setup LXD
-      uses: canonical/setup-lxd@da2ac84e727dc534215fd14cd088b9209d65893b
+      uses: canonical/setup-lxd@25c036d6aa7fd68c4d980887ad2c0fb122234cd0
       with:
         channel: latest/stable
         group: lxd
