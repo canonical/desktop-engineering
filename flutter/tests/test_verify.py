@@ -15,13 +15,16 @@ tool=$(basename "$0")
 if [[ $tool == fvm ]]; then
   exec "$@"
 fi
+fail() { printf '%s\n' "${FAKE_FAILURE_MARKER:-fake tool failure}"; exit "$1"; }
 if [[ $tool == dart ]]; then
   case ${1:-} in
-    format) exit "${FAKE_FORMAT_EXIT:-0}" ;;
-    analyze) exit "${FAKE_ANALYZE_EXIT:-0}" ;;
+    format) [[ ${FAKE_FORMAT_EXIT:-0} == 0 ]] || fail "$FAKE_FORMAT_EXIT" ;;
+    analyze) [[ ${FAKE_ANALYZE_EXIT:-0} == 0 ]] || fail "$FAKE_ANALYZE_EXIT" ;;
   esac
 fi
-if [[ $tool == flutter && ${1:-} == test ]]; then exit "${FAKE_TEST_EXIT:-0}"; fi
+if [[ $tool == flutter && ${1:-} == test ]]; then
+  [[ ${FAKE_TEST_EXIT:-0} == 0 ]] || fail "$FAKE_TEST_EXIT"
+fi
 exit 0
 """
 
@@ -187,6 +190,28 @@ class VerifyTests(unittest.TestCase):
             "FAKE_TEST_EXIT", {"format": "pass", "analyze": "pass", "tests": "fail"},
         )
 
+    def test_failing_tool_output_sits_between_status_lines_and_hints(self):
+        self.package(Path("."))
+        self.write("scripts/verify.conf", 'VERIFY_GENERATE_CMDS=("melos generate")\n')
+        self.install_verify()
+        self.commit()
+        marker = "KNOWN-FAILING-TOOL-OUTPUT"
+        result = self.run_verify("--all", FAKE_ANALYZE_EXIT="1", FAKE_FAILURE_MARKER=marker)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(marker, result.stdout)
+        self.assertGreater(result.stdout.index(marker), result.stdout.index("tests:"))
+        self.assertLess(result.stdout.index(marker), result.stdout.index("Hints:"))
+
+    def test_clean_run_with_generate_commands_prints_no_hints(self):
+        self.package(Path("."))
+        self.write("scripts/verify.conf", 'VERIFY_GENERATE_CMDS=("melos generate")\n')
+        self.install_verify()
+        self.commit()
+        result = self.run_verify("--all")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("Hints:", result.stdout)
+        self.assertNotIn("melos generate", result.stdout)
+
     def test_failing_stages_print_fixed_hints(self):
         self.package(Path("."))
         self.write("scripts/verify.conf", 'VERIFY_GENERATE_CMDS=("melos generate")\n')
@@ -277,16 +302,36 @@ class VerifyTests(unittest.TestCase):
             ["analyze", "--fatal-infos", "."],
         )
 
+    def test_package_containing_nested_package_is_not_analysed_with_dot(self):
+        self.package(Path("packages/alpha"))
+        self.package(Path("packages/alpha/example"))
+        self.install_verify()
+        self.commit()
+        result = self.run_verify("--all")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        parent = (self.repo / "packages" / "alpha").resolve()
+        example = (self.repo / "packages" / "alpha" / "example").resolve()
+        parent_calls = [arguments for cwd, arguments in self.calls_for("dart", "analyze") if cwd == parent]
+        self.assertCountEqual(
+            parent_calls,
+            [["analyze", "--fatal-infos", "lib"], ["analyze", "--fatal-infos", "test"]],
+        )
+        self.assertNotIn(["analyze", "--fatal-infos", "."], parent_calls)
+        self.assertEqual(
+            [arguments for cwd, arguments in self.calls_for("dart", "analyze") if cwd == example],
+            [["analyze", "--fatal-infos", "."]],
+        )
+
     def test_default_scope_tests_packages_with_staged_unstaged_and_untracked_changes(self):
         base = self.melos_packages(("alpha", "beta", "gamma"))
         self.write("packages/alpha/lib/main.dart", "void main() { alpha(); }\n")
         self.write("packages/beta/lib/main.dart", "void main() { beta(); }\n")
         self.git("add", "packages/beta/lib/main.dart")
-        self.write("packages/beta/test/extra_test.dart", "void main() {}\n")
+        self.write("packages/gamma/test/extra_test.dart", "void main() {}\n")
         result = self.run_verify(VERIFY_BASE=base)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(
-            {cwd.name for cwd, _ in self.calls_for("flutter", "test")}, {"alpha", "beta"},
+            {cwd.name for cwd, _ in self.calls_for("flutter", "test")}, {"alpha", "beta", "gamma"},
         )
         self.assertEqual(
             {cwd.name for cwd, _ in self.calls_for("dart", "analyze")}, {"alpha", "beta", "gamma"},

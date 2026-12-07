@@ -29,9 +29,10 @@ else
 fi
 mapfile -t roots < <(find . -mindepth 1 \( -name '.*' -o -name build \) -prune -o -name pubspec.yaml -printf '%h\n' | sort)
 [[ ${#roots[@]} -gt 0 ]] || env_fail "no pubspec.yaml found"
-declare -A isroot ws
+declare -A isroot ws nested
+for r in "${roots[@]}"; do isroot[$r]=1; done
 for r in "${roots[@]}"; do
-  isroot[$r]=1
+  for o in "${roots[@]}"; do [[ $o == "$r"/* ]] && nested[$r]=1; done
   if [[ -f $r/melos.yaml ]] || grep -q '^workspace:' "$r/pubspec.yaml"; then ws[$r]=1; fi
   [[ -f $r/.dart_tool/package_config.json || -f $r/.dart_tool/pub/workspace_ref.json ]] || env_fail "$r is not bootstrapped"
 done
@@ -70,7 +71,7 @@ if [[ -n $VERIFY_FORMAT_CMD ]]; then run_in format . bash -c "$VERIFY_FORMAT_CMD
 fi
 report format
 for r in "${roots[@]}"; do
-  if [[ -n ${ws[$r]:-} ]]; then
+  if [[ -n ${ws[$r]:-} || -n ${nested[$r]:-} ]]; then
     for d in lib bin test; do [[ -d $r/$d ]] && run_in analyze "$r" "${DART[@]}" analyze --fatal-infos "$d"; done
   else
     run_in analyze "$r" "${DART[@]}" analyze --fatal-infos .
@@ -90,7 +91,7 @@ for s in "${failed[@]}"; do
     analyze) hints+=("${DART[*]} fix --apply") ;;
   esac
 done
-hints+=("${VERIFY_GENERATE_CMDS[@]}")
+if ((rc)); then hints+=("${VERIFY_GENERATE_CMDS[@]}"); fi
 if ((${#hints[@]})); then printf '\nHints:\n'; printf '  %s\n' "${hints[@]}"; fi
 echo
 echo "Integration tests are not run; see CONTRIBUTING.md."
