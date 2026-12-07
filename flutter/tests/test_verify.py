@@ -359,6 +359,20 @@ class VerifyTests(unittest.TestCase):
         self.assertIn("origin/missing not found, using changes against HEAD", result.stdout)
         self.assertEqual(len(self.calls_for("flutter", "test")), 1)
 
+    def test_base_without_merge_base_uses_head_and_runs_stages(self):
+        self.single_package()
+        branch = self.git("rev-parse", "--abbrev-ref", "HEAD")
+        self.git("checkout", "-q", "--orphan", "orphan")
+        self.git("commit", "-qm", "orphan")
+        self.git("checkout", "-q", branch)
+        self.write("lib/main.dart", "void main() { changed(); }\n")
+        result = self.run_verify(VERIFY_BASE="orphan")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("no merge-base with orphan, using changes against HEAD", result.stdout)
+        for stage in ("format", "analyze", "tests"):
+            self.assert_status(result, stage, "pass")
+        self.assertEqual(len(self.calls_for("flutter", "test")), 1)
+
     def test_random_order_is_off_by_default(self):
         self.single_package()
         result = self.run_verify("--all")
