@@ -5,11 +5,13 @@ on:
     branches: [main]
     paths:
       - flutter/repo-files/scripts/verify.sh
+      - flutter/repo-files/scripts/check_arb_duplicate_keys.py
       - flutter/tests/**
       - .github/workflows/test-verify.yaml
   pull_request:
     paths:
       - flutter/repo-files/scripts/verify.sh
+      - flutter/repo-files/scripts/check_arb_duplicate_keys.py
       - flutter/tests/**
       - .github/workflows/test-verify.yaml
 

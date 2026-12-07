@@ -6,7 +6,7 @@
 #   VERIFY_FORMAT_CMD="..."      check-only command run from the repo root; it MUST NOT write.
 #                                Default: dart format --output=none --set-exit-if-changed . per package root.
 #   VERIFY_GENERATE_CMDS=(...)   generate commands printed as hints.
-#   VERIFY_DUPLICATE_ARB_KEYS=1  duplicate .arb-key stage. Off when absent.
+#   VERIFY_DUPLICATE_ARB_KEYS=1  stage 3, scripts/check_arb_duplicate_keys.py. Off when absent.
 #   VERIFY_RANDOM_ORDER=1        random test order, seed printed. Off when absent.
 # Exit: 0 all pass, 1 a check failed, 2 environment problem.
 set -euo pipefail
@@ -80,8 +80,12 @@ for r in "${roots[@]}"; do
   fi
 done
 report analyze
-# Stage 3 (duplicate .arb keys) is wired when VERIFY_DUPLICATE_ARB_KEYS is set.
-if ((VERIFY_DUPLICATE_ARB_KEYS)); then :; fi
+if ((VERIFY_DUPLICATE_ARB_KEYS)); then
+  run_in arb-keys . python3 scripts/check_arb_duplicate_keys.py
+  report arb-keys
+else
+  printf '%-8s %s (%ss)\n' "arb-keys:" "skip (set VERIFY_DUPLICATE_ARB_KEYS=1 in scripts/verify.conf)" $((SECONDS - began)); began=$SECONDS
+fi
 for r in "${scope[@]}"; do run_in tests "$r" "${FLUTTER[@]}" test --no-pub -r failures-only "${random[@]}"; done
 if ((${#scope[@]})); then report tests
 else printf '%-8s %s (%ss)\n' "tests:" "skip (no changed packages; run scripts/verify.sh --all)" $((SECONDS - began)); fi

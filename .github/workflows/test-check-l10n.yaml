@@ -1,0 +1,35 @@
+name: Test check-l10n action
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - gh-actions/flutter/check-l10n/**
+      - flutter/repo-files/scripts/check_arb_duplicate_keys.py
+      - .github/workflows/test-check-l10n.yaml
+  pull_request:
+    paths:
+      - gh-actions/flutter/check-l10n/**
+      - flutter/repo-files/scripts/check_arb_duplicate_keys.py
+      - .github/workflows/test-check-l10n.yaml
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Check l10n tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Run action tests
+        shell: bash --noprofile --norc -euo pipefail {0}
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/check-l10n-tests"
+          "$RUNNER_TEMP/check-l10n-tests/bin/python" -m pip install PyYAML==6.0.2
+          "$RUNNER_TEMP/check-l10n-tests/bin/python" -m unittest discover \
+            -s gh-actions/flutter/check-l10n/tests -p 'test_*.py' -v

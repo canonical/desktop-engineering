@@ -8,7 +8,25 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parents[2] / "flutter" / "repo-files" / "scripts" / "verify.sh"
+SCRIPTS = Path(__file__).resolve().parents[2] / "flutter" / "repo-files" / "scripts"
+SCRIPT = SCRIPTS / "verify.sh"
+CHECKER = SCRIPTS / "check_arb_duplicate_keys.py"
+CLEAN_ARB = """{
+  "@@locale": "en",
+  "title": "Title",
+  "@title": {
+    "description": "Window title",
+    "placeholders": {
+      "name": {"type": "String"}
+    }
+  }
+}
+"""
+DUPLICATE_ARB = """{
+  "title": "First",
+  "title": "Second"
+}
+"""
 STUB = r"""#!/usr/bin/env bash
 tool=$(basename "$0")
 { printf '%s\t%s' "$PWD" "$tool"; printf '\t%s' "$@"; printf '\n'; } >>"${FAKE_LOG:?}"
@@ -82,8 +100,10 @@ class VerifyTests(unittest.TestCase):
     def install_verify(self):
         destination = self.repo / "scripts" / "verify.sh"
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(SCRIPT, destination)
-        destination.chmod(0o755)
+        for source in (SCRIPT, CHECKER):
+            target = destination.parent / source.name
+            shutil.copyfile(source, target)
+            target.chmod(0o755)
 
     def commit(self, message="fixture"):
         self.git("add", "-A")
@@ -394,6 +414,75 @@ class VerifyTests(unittest.TestCase):
         test_calls = self.calls_for("flutter", "test")
         self.assertEqual(len(test_calls), 1)
         self.assertIn(f"--test-randomize-ordering-seed={seed}", test_calls[0][1])
+
+    def test_duplicate_arb_keys_stage_skips_when_config_is_off(self):
+        self.package(Path("."))
+        self.write("l10n/app_en.arb", DUPLICATE_ARB)
+        self.install_verify()
+        self.commit()
+        before = self.git("status", "--porcelain")
+        result = self.run_verify("--all")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_status(result, "arb-keys", "skip")
+        self.assertNotIn("duplicate key", result.stdout)
+        self.assertEqual(self.git("status", "--porcelain"), before)
+
+    def test_duplicate_arb_keys_stage_passes_clean_fixture(self):
+        self.package(Path("."))
+        self.package(Path("packages/widgets"))
+        self.write("l10n/app_en.arb", CLEAN_ARB)
+        self.write("packages/widgets/l10n/app_en.arb", CLEAN_ARB)
+        self.write("scripts/verify.conf", "VERIFY_DUPLICATE_ARB_KEYS=1\n")
+        self.install_verify()
+        self.commit()
+        result = self.run_verify("--all")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_status(result, "arb-keys", "pass")
+        self.assertNotIn("duplicate key", result.stdout)
+
+    def test_duplicate_arb_keys_stage_fails_top_level_duplicate(self):
+        self.package(Path("."))
+        self.write("l10n/app_en.arb", DUPLICATE_ARB)
+        self.write("scripts/verify.conf", "VERIFY_DUPLICATE_ARB_KEYS=1\n")
+        self.install_verify()
+        self.commit()
+        before = self.git("status", "--porcelain")
+        result = self.run_verify("--all")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for stage in ("format", "analyze", "tests"):
+            self.assert_status(result, stage, "pass")
+        self.assert_status(result, "arb-keys", "fail")
+        self.assertIn('l10n/app_en.arb:3: duplicate key "title"', result.stdout)
+        self.assertLess(result.stdout.index("analyze:"), result.stdout.index("arb-keys:"))
+        self.assertLess(result.stdout.index("arb-keys:"), result.stdout.index("tests:"))
+        self.assertEqual(self.git("status", "--porcelain"), before)
+
+    def test_verify_does_not_run_the_generate_command(self):
+        self.package(Path("."))
+        self.write(
+            "scripts/verify.conf",
+            'VERIFY_GENERATE_CMDS=("touch generated.txt")\n',
+        )
+        self.install_verify()
+        self.commit()
+        result = self.run_verify("--all")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse((self.repo / "generated.txt").exists())
+
+    def test_duplicate_arb_keys_stage_fails_nested_package_duplicate(self):
+        self.package(Path("."))
+        self.package(Path("packages/widgets"))
+        self.write("packages/widgets/l10n/app_en.arb", DUPLICATE_ARB)
+        self.write("scripts/verify.conf", "VERIFY_DUPLICATE_ARB_KEYS=1\n")
+        self.install_verify()
+        self.commit()
+        result = self.run_verify("--all")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assert_status(result, "arb-keys", "fail")
+        self.assertIn(
+            'packages/widgets/l10n/app_en.arb:3: duplicate key "title"',
+            result.stdout,
+        )
 
 
 if __name__ == "__main__":
