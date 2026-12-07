@@ -1,4 +1,6 @@
 name: Flutter jobs
+# The matrix jobs call flutter.yaml, so they inherit its --fatal-infos
+# analysis, check-only format and randomized test order.
 
 on:
   workflow_call:

@@ -25,7 +25,17 @@ jobs:
       - uses: ./gh-actions/flutter/setup
       - run: melos generate
       - run: melos gen-l10n
-      - run: melos format:exclude
+      - name: Check formatting (generated files excluded)
+        run: >
+          find . -name '*.dart'
+          ! -name '*.freezed.dart'
+          ! -name '*.g.dart'
+          ! -name '*.mocks.dart'
+          ! -path '*/l10n/*.dart'
+          ! -name '*.pb*.dart'
+          ! -path '*/.*/*'
+          -print0
+          | xargs -0 fvm dart format --output=none --set-exit-if-changed
 
   l10n:
     runs-on: ${{ inputs.os }}
@@ -43,4 +53,11 @@ jobs:
       - run: sudo apt update && sudo apt install -y lcov
       - run: melos generate
       - run: melos gen-l10n
-      - run: melos coverage
+      - run: >
+          melos exec -c 1 --fail-fast --dir-exists=test -- \
+            flutter test --coverage --test-randomize-ordering-seed random
+      - name: Remove generated files from coverage
+        run: |
+          if grep -qE '^[[:space:]]*coverage:cleanup:' melos.yaml; then
+            melos run coverage:cleanup
+          fi

@@ -26,7 +26,7 @@ jobs:
           while IFS= read -r DIR; do
             echo "::group:: $DIR"
             pushd "$DIR"
-            fvm dart analyze
+            fvm dart analyze --fatal-infos
             popd
             echo "::endgroup::"
           done <<< "$DIRS"
@@ -44,7 +44,7 @@ jobs:
           while IFS= read -r DIR; do
             echo "::group:: $DIR"
             pushd "$DIR"
-            fvm dart format .
+            fvm dart format --output=none --set-exit-if-changed .
             popd
             echo "::endgroup::"
           done <<< "$DIRS"
@@ -62,7 +62,7 @@ jobs:
           while IFS= read -r DIR; do
             echo "::group:: $DIR"
             pushd "$DIR"
-            fvm flutter test
+            fvm flutter test --test-randomize-ordering-seed random
             popd
             echo "::endgroup::"
           done <<< "$DIRS"

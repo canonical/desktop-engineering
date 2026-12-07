@@ -1,4 +1,6 @@
 name: Melos jobs
+# The matrix jobs call melos.yaml, so they inherit its --fatal-infos
+# analysis, check-only format and randomized test order.
 
 on:
   workflow_call:
