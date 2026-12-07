@@ -52,7 +52,9 @@ if ((all)); then
   scope=(); for r in "${roots[@]}"; do [[ -d $r/test ]] && scope+=("$r"); done
 else
   base=HEAD
-  if git rev-parse -q --verify "$VERIFY_BASE^{commit}" >/dev/null; then base=$(git merge-base "$VERIFY_BASE" HEAD)
+  if git rev-parse -q --verify "$VERIFY_BASE^{commit}" >/dev/null; then
+    base=$(git merge-base "$VERIFY_BASE" HEAD) || {
+      base=HEAD; echo "verify: no merge-base with $VERIFY_BASE, using changes against HEAD"; }
   else echo "verify: $VERIFY_BASE not found, using changes against HEAD"; fi
   declare -A seen; scope=()
   while IFS= read -r -d '' f; do
