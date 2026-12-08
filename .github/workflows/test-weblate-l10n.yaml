@@ -1,35 +1,21 @@
-name: Test Flutter tooling
+name: Test Weblate localization action
 
 on:
   push:
     branches: [main]
     paths:
-      - flutter/**
-      - gh-actions/flutter/**
-      - .github/workflows/test-flutter.yaml
+      - gh-actions/flutter/weblate-l10n/**
+      - .github/workflows/test-weblate-l10n.yaml
   pull_request:
     paths:
-      - flutter/**
-      - gh-actions/flutter/**
-      - .github/workflows/test-flutter.yaml
+      - gh-actions/flutter/weblate-l10n/**
+      - .github/workflows/test-weblate-l10n.yaml
 
 permissions:
   contents: read
 
 jobs:
-  verify:
-    name: Verify command tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Run black-box fixtures
-        env:
-          PYTHONDONTWRITEBYTECODE: '1'
-        run: python3 -m unittest discover -s flutter/tests -p 'test_*.py' -v
-
-  weblate-l10n:
+  test:
     name: Weblate l10n tests
     runs-on: ubuntu-latest
     steps:
