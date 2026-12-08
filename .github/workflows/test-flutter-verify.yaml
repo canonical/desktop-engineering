@@ -1,0 +1,48 @@
+name: Test Flutter Verify
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - flutter/repo-files/scripts/**
+      - flutter/tests/**
+      - gh-actions/flutter/check-l10n/**
+      - .github/workflows/test-flutter-verify.yaml
+  pull_request:
+    paths:
+      - flutter/repo-files/scripts/**
+      - flutter/tests/**
+      - gh-actions/flutter/check-l10n/**
+      - .github/workflows/test-flutter-verify.yaml
+
+permissions:
+  contents: read
+
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  verify:
+    name: Verify command tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Run Verify fixtures
+        run: python3 -m unittest discover -s flutter/tests -p 'test_*.py' -v
+
+  check-l10n:
+    name: Check l10n tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Run Check l10n fixtures
+        shell: bash --noprofile --norc -euo pipefail {0}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/check-l10n-tests"
+          "$RUNNER_TEMP/check-l10n-tests/bin/python" -m pip install PyYAML==6.0.2
+          "$RUNNER_TEMP/check-l10n-tests/bin/python" -m unittest discover \
+            -s gh-actions/flutter/check-l10n/tests -p 'test_*.py' -v
