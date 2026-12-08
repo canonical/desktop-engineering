@@ -296,6 +296,18 @@ class VerifyTests(unittest.TestCase):
         self.assert_passes(result, "tests")
         self.assertEqual({cwd.name for cwd, _ in self.calls_for("flutter", "test")}, {"alpha"})
 
+    def test_staged_revert_does_not_hide_committed_change(self):
+        base = self.melos_packages(("alpha", "beta"))
+        path = "packages/alpha/lib/main.dart"
+        self.write(path, "void main() { changed(); }\n")
+        self.git("add", path)
+        self.commit("change alpha")
+        self.write(path, "void main() {}\n")
+        self.git("add", path)
+        result = self.run_verify(VERIFY_BASE=base)
+        self.assert_passes(result, "tests")
+        self.assertEqual({cwd.name for cwd, _ in self.calls_for("flutter", "test")}, {"alpha"})
+
     def test_cross_package_rename_scopes_both_packages(self):
         base = self.melos_packages(("alpha", "beta"))
         self.git("mv", "packages/alpha/lib/main.dart", "packages/beta/lib/moved.dart")

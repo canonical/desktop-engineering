@@ -199,12 +199,14 @@ else
     echo "verify: $VERIFY_BASE not found, using changes against HEAD"
   fi
 
-  # Ask git for every path touched since the base: committed and staged
-  # changes, unstaged edits, and untracked files. `--no-renames` lists both
+  # Ask git for every path touched since the base: committed changes from the
+  # base to HEAD, staged changes from HEAD to the index, unstaged edits from
+  # the index to the worktree, and untracked files. `--no-renames` lists both
   # sides of a cross-package move. `-z` separates names with NUL, so paths
   # containing spaces survive; `read -d ''` reads one such name at a time.
   {
-    git diff --no-renames --name-only -z --cached "$base" --
+    git diff --no-renames --name-only -z "$base" HEAD --
+    git diff --no-renames --name-only -z --cached HEAD --
     git diff --no-renames --name-only -z --
     git ls-files -z --others --exclude-standard
   } >"$work_dir/changed-files.txt"
