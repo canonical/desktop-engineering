@@ -19,7 +19,7 @@
 set -euo pipefail
 
 # --- Configuration ---------------------------------------------------------
-REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+REPO_ROOT=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 cd "$REPO_ROOT"
 
 VERIFY_BASE=${VERIFY_BASE:-origin/main}
@@ -71,13 +71,11 @@ trap 'rm -rf "$work_dir"' EXIT
 
 # --- Package discovery -----------------------------------------------------
 # A package is any directory that contains a pubspec.yaml. Hidden directories
-# and build/ output are skipped, so vendored or generated code is not treated
-# as a package. `-exec dirname {} +` prints the directory of each match, and
+# and build/ output are pruned, so generated or vendored code is neither treated
+# as a package nor walked. `-printf '%h'` prints each match's directory, and
 # `sort` keeps the package order stable.
-find . -mindepth 1 -name pubspec.yaml \
-  -not -path '*/.*' \
-  -not -path '*/build/*' \
-  -exec dirname {} + | sort >"$work_dir/package-dirs.txt"
+find . -mindepth 1 \( -name '.*' -o -name build \) -prune \
+  -o -name pubspec.yaml -printf '%h\n' | sort >"$work_dir/package-dirs.txt"
 
 packages=()
 while IFS= read -r directory; do
@@ -96,12 +94,13 @@ for package in "${packages[@]}"; do
   fi
 done
 
-# Usage: is_package <directory>
-# Succeed when the directory is one of the discovered package roots.
-is_package() {
-  local candidate
-  for candidate in "${packages[@]}"; do
-    if [[ $candidate == "$1" ]]; then
+# Usage: contains <needle> <haystack...>
+# Succeed when the needle equals one of the haystack entries.
+contains() {
+  local needle=$1 entry
+  shift
+  for entry in "$@"; do
+    if [[ $entry == "$needle" ]]; then
       return 0
     fi
   done
@@ -129,10 +128,10 @@ package_owner() {
   local directory
   directory=$(dirname "./$1")
   # Walk up one directory at a time until a package root is reached.
-  while [[ $directory != . ]] && ! is_package "$directory"; do
+  while [[ $directory != . ]] && ! contains "$directory" "${packages[@]}"; do
     directory=$(dirname "$directory")
   done
-  if is_package "$directory"; then
+  if contains "$directory" "${packages[@]}"; then
     printf '%s\n' "$directory"
   fi
 }
@@ -162,8 +161,15 @@ run_check() {
   } >>"$work_dir/$stage.log"
 }
 
+# Usage: print_status <stage> <result>
+# Print one status line and time it from the previous stage.
+print_status() {
+  printf '%-8s %s (%ss)\n' "$1:" "$2" $((SECONDS - stage_started))
+  stage_started=$SECONDS
+}
+
 # Usage: report_stage <stage>
-# Print pass/fail and time it from the previous stage.
+# Mark the stage failed when its log is non-empty, then print its status.
 report_stage() {
   local stage=$1 result=pass
   if [[ -s $work_dir/$stage.log ]]; then
@@ -171,20 +177,7 @@ report_stage() {
     exit_code=1
     failed_stages+=("$stage")
   fi
-  printf '%-8s %s (%ss)\n' "$stage:" "$result" $((SECONDS - stage_started))
-  stage_started=$SECONDS
-}
-
-# Usage: add_test_package <package>
-# Add the package to the test scope unless it is already there.
-add_test_package() {
-  local existing
-  for existing in "${test_scope[@]}"; do
-    if [[ $existing == "$1" ]]; then
-      return 0
-    fi
-  done
-  test_scope+=("$1")
+  print_status "$stage" "$result"
 }
 
 # --- Test scope and options ------------------------------------------------
@@ -206,18 +199,20 @@ else
     echo "verify: $VERIFY_BASE not found, using changes against HEAD"
   fi
 
-  # Ask git for changed and untracked files. `-z` separates names with NUL,
-  # so paths containing spaces survive; `read -d ''` reads one such name at a
-  # time.
+  # Ask git for every path touched since the base: committed and staged
+  # changes, unstaged edits, and untracked files. `--no-renames` lists both
+  # sides of a cross-package move. `-z` separates names with NUL, so paths
+  # containing spaces survive; `read -d ''` reads one such name at a time.
   {
-    git diff --name-only -z "$base"
+    git diff --no-renames --name-only -z --cached "$base" --
+    git diff --no-renames --name-only -z --
     git ls-files -z --others --exclude-standard
   } >"$work_dir/changed-files.txt"
 
   while IFS= read -r -d '' file; do
     owner=$(package_owner "$file")
-    if [[ -n $owner && -d $owner/test ]]; then
-      add_test_package "$owner"
+    if [[ -n $owner && -d $owner/test ]] && ! contains "$owner" "${test_scope[@]}"; then
+      test_scope+=("$owner")
     fi
   done <"$work_dir/changed-files.txt"
 fi
@@ -231,7 +226,7 @@ fi
 
 # --- Stage 1: format -------------------------------------------------------
 if [[ -n $VERIFY_FORMAT_CMD ]]; then
-  run_check format . bash -c "$VERIFY_FORMAT_CMD"
+  run_check format . bash -euo pipefail -c "$VERIFY_FORMAT_CMD"
 else
   for package in "${packages[@]}"; do
     run_check format "$package" "${DART[@]}" format --output=none --set-exit-if-changed .
@@ -254,7 +249,7 @@ done
 report_stage analyze
 
 # --- Stage 3: duplicate .arb keys ------------------------------------------
-# Placeholder for ticket 02; read now so repos can set the flag early.
+# Placeholder for the duplicate-.arb-key check; read now so repos can opt in early.
 if ((VERIFY_DUPLICATE_ARB_KEYS)); then
   :
 fi
@@ -267,7 +262,7 @@ done
 if ((${#test_scope[@]})); then
   report_stage tests
 else
-  printf '%-8s %s (%ss)\n' "tests:" "skip (no changed packages; run scripts/verify.sh --all)" $((SECONDS - stage_started))
+  print_status tests "skip (no changed packages; run scripts/verify.sh --all)"
 fi
 
 # --- Failure details and hints ---------------------------------------------

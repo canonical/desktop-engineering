@@ -18,11 +18,8 @@ if [[ $tool == fvm ]]; then
   exec "$@"
 fi
 fail() { printf '%s\n' "${FAKE_FAILURE_MARKER:-fake tool failure}"; exit "$1"; }
-if [[ $tool == dart ]]; then
-  case ${1:-} in
-    format) [[ ${FAKE_FORMAT_EXIT:-0} == 0 ]] || fail "$FAKE_FORMAT_EXIT" ;;
-    analyze) [[ ${FAKE_ANALYZE_EXIT:-0} == 0 ]] || fail "$FAKE_ANALYZE_EXIT" ;;
-  esac
+if [[ $tool == dart && ${1:-} == analyze ]]; then
+  [[ ${FAKE_ANALYZE_EXIT:-0} == 0 ]] || fail "$FAKE_ANALYZE_EXIT"
 fi
 if [[ $tool == flutter && ${1:-} == test ]]; then
   [[ ${FAKE_TEST_EXIT:-0} == 0 ]] || fail "$FAKE_TEST_EXIT"
@@ -107,8 +104,10 @@ class VerifyTests(unittest.TestCase):
         return self.commit()
 
     def melos_packages(self, names=("alpha", "beta")):
+        # A Melos root has a pubspec.yaml but no lib/, bin/ or test/ of its own.
         self.write("melos.yaml", "name: workspace\npackages:\n  - packages/**\n")
-        self.package(Path("."))
+        self.write("pubspec.yaml", "name: root\n")
+        self.write(".dart_tool/package_config.json", "{}\n")
         for name in names:
             self.package(Path("packages") / name)
         self.install_verify()
@@ -203,6 +202,12 @@ class VerifyTests(unittest.TestCase):
         self.assertGreater(result.stdout.index("MARKER"), result.stdout.index("tests:"))
         self.assertLess(result.stdout.index("MARKER"), result.stdout.index("Hints:"))
 
+    def test_test_failure_exits_one_and_reports_stages(self):
+        self.single_package()
+        result = self.run_verify("--all", FAKE_TEST_EXIT="1")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assert_stages(result, format="pass", analyze="pass", tests="fail")
+
     def test_environment_problem_exits_two_with_hint(self):
         self.package(Path("."), bootstrap=False)
         self.install_verify()
@@ -272,6 +277,45 @@ class VerifyTests(unittest.TestCase):
             arguments,
             [["analyze", "--fatal-infos", "lib"], ["analyze", "--fatal-infos", "test"]],
         )
+
+    def test_melos_fixture_analyses_each_package_not_workspace_root(self):
+        self.melos_packages(("alpha", "beta"))
+        result = self.run_verify("--all")
+        self.assert_passes(result, "format", "analyze", "tests")
+        analyzed = {cwd for cwd, _ in self.calls_for("dart", "analyze")}
+        self.assertEqual(
+            analyzed, {(self.repo / "packages" / name).resolve() for name in ("alpha", "beta")},
+        )
+
+    def test_staged_change_reverted_in_worktree_still_scopes_package(self):
+        base = self.melos_packages(("alpha", "beta"))
+        self.write("packages/alpha/lib/main.dart", "void main() { changed(); }\n")
+        self.git("add", "packages/alpha/lib/main.dart")
+        self.write("packages/alpha/lib/main.dart", "void main() {}\n")
+        result = self.run_verify(VERIFY_BASE=base)
+        self.assert_passes(result, "tests")
+        self.assertEqual({cwd.name for cwd, _ in self.calls_for("flutter", "test")}, {"alpha"})
+
+    def test_cross_package_rename_scopes_both_packages(self):
+        base = self.melos_packages(("alpha", "beta"))
+        self.git("mv", "packages/alpha/lib/main.dart", "packages/beta/lib/moved.dart")
+        result = self.run_verify(VERIFY_BASE=base)
+        self.assert_passes(result, "tests")
+        self.assertEqual(
+            {cwd.name for cwd, _ in self.calls_for("flutter", "test")}, {"alpha", "beta"},
+        )
+
+    def test_configured_format_command_propagates_failures(self):
+        self.single_with_conf("VERIFY_FORMAT_CMD='false; true'\n")
+        result = self.run_verify("--all")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assert_stages(result, format="fail", analyze="pass", tests="pass")
+        self.assertIn("dart format <files>", result.stdout)
+
+        self.write("scripts/verify.conf", "VERIFY_FORMAT_CMD='false | true'\n")
+        result = self.run_verify("--all")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assert_status(result, "format", "fail")
 
     def test_changed_scope_selects_touched_packages_then_skips_when_clean(self):
         base = self.melos_packages(("alpha", "beta", "gamma"))
