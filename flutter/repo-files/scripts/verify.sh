@@ -11,7 +11,7 @@
 #   VERIFY_FORMAT_CMD="..."      Check-only format command from repo root (MUST NOT write;
 #                                default: `dart format --output=none --set-exit-if-changed .` per package)
 #   VERIFY_GENERATE_CMDS=(...)   Commands printed as hints when a check fails
-#   VERIFY_DUPLICATE_ARB_KEYS=1  Enable the duplicate .arb-key check
+#   VERIFY_DUPLICATE_ARB_KEYS=1  Run the duplicate .arb-key checker
 #   VERIFY_RANDOM_ORDER=1        Shuffle tests and print the replay seed
 #
 # Exit codes: 0 = all passed, 1 = a check failed, 2 = environment problem.
@@ -307,9 +307,11 @@ done
 report_stage analyze
 
 # --- Stage 3: duplicate .arb keys ------------------------------------------
-# Placeholder for the duplicate-.arb-key check; read now so repos can opt in early.
 if ((VERIFY_DUPLICATE_ARB_KEYS)); then
-  :
+  run_check arb-keys . python3 scripts/check_arb_duplicate_keys.py
+  report_stage arb-keys
+else
+  print_status arb-keys "skip (set VERIFY_DUPLICATE_ARB_KEYS=1 in scripts/verify.conf)"
 fi
 
 # --- Stage 4: tests --------------------------------------------------------
