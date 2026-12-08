@@ -1,100 +1,297 @@
 #!/usr/bin/env bash
-# Verify Command: one check-only command running format, analysis and tests.
-# Usage: scripts/verify.sh [--all]. Run from anywhere inside the repo. Never writes files.
-# Env: VERIFY_BASE (default origin/main) is the merge-base for the changed-file test scope.
-# Repo config: scripts/verify.conf, a committed (never synced) bash file setting:
-#   VERIFY_FORMAT_CMD="..."      check-only command run from the repo root; it MUST NOT write.
-#                                Default: dart format --output=none --set-exit-if-changed . per package root.
-#   VERIFY_GENERATE_CMDS=(...)   generate commands printed as hints.
-#   VERIFY_DUPLICATE_ARB_KEYS=1  duplicate .arb-key stage. Off when absent.
-#   VERIFY_RANDOM_ORDER=1        random test order, seed printed. Off when absent.
-# Exit: 0 all pass, 1 a check failed, 2 environment problem.
+# verify.sh - run every static and unit check without changing the workspace.
+#
+# Usage:
+#   scripts/verify.sh         check packages changed since VERIFY_BASE (default: origin/main)
+#   scripts/verify.sh --all   check every package
+#
+# Run from anywhere in the repo. Changed scope counts committed, staged, unstaged
+# and untracked files. Per-repo settings live in scripts/verify.conf (committed,
+# never overwritten by sync):
+#   VERIFY_FORMAT_CMD="..."      Check-only format command from repo root (MUST NOT write;
+#                                default: `dart format --output=none --set-exit-if-changed .` per package)
+#   VERIFY_GENERATE_CMDS=(...)   Commands printed as hints when a check fails
+#   VERIFY_DUPLICATE_ARB_KEYS=1  Enable the duplicate .arb-key check
+#   VERIFY_RANDOM_ORDER=1        Shuffle tests and print the replay seed
+#
+# Exit codes: 0 = all passed, 1 = a check failed, 2 = environment problem.
+
 set -euo pipefail
-root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-cd "$root"
+
+# --- Configuration ---------------------------------------------------------
+REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$REPO_ROOT"
+
 VERIFY_BASE=${VERIFY_BASE:-origin/main}
-VERIFY_FORMAT_CMD="" VERIFY_GENERATE_CMDS=() VERIFY_DUPLICATE_ARB_KEYS=0 VERIFY_RANDOM_ORDER=0
-# shellcheck source=/dev/null
-[[ -f scripts/verify.conf ]] && source scripts/verify.conf
-all=0
-[[ ${1:-} == --all ]] && all=1
-env_fail() { echo "verify: $1. Hint: run \`fvm install\`, then \`melos bootstrap\`, from the repo root." >&2; exit 2; }
-if [[ -f .fvmrc ]]; then
-  DART=(fvm dart) FLUTTER=(fvm flutter)
-  [[ -e .fvm/flutter_sdk ]] || env_fail "missing .fvm SDK link"
-  command -v fvm >/dev/null || env_fail "missing tool: fvm"
-else
-  DART=(dart) FLUTTER=(flutter)
-  for t in flutter dart; do command -v "$t" >/dev/null || env_fail "missing tool: $t"; done
+VERIFY_FORMAT_CMD=""
+VERIFY_GENERATE_CMDS=()
+VERIFY_DUPLICATE_ARB_KEYS=0
+VERIFY_RANDOM_ORDER=0
+
+if [[ -f scripts/verify.conf ]]; then
+  # shellcheck source=/dev/null
+  source scripts/verify.conf
 fi
-mapfile -t roots < <(find . -mindepth 1 \( -name '.*' -o -name build \) -prune -o -name pubspec.yaml -printf '%h\n' | sort)
-[[ ${#roots[@]} -gt 0 ]] || env_fail "no pubspec.yaml found"
-declare -A isroot ws nested
-for r in "${roots[@]}"; do isroot[$r]=1; done
-for r in "${roots[@]}"; do
-  for o in "${roots[@]}"; do [[ $o == "$r"/* ]] && nested[$r]=1; done
-  if [[ -f $r/melos.yaml ]] || grep -q '^workspace:' "$r/pubspec.yaml"; then ws[$r]=1; fi
-  [[ -f $r/.dart_tool/package_config.json || -f $r/.dart_tool/pub/workspace_ref.json ]] || env_fail "$r is not bootstrapped"
+
+run_all=0
+if [[ ${1:-} == --all ]]; then
+  run_all=1
+fi
+
+# --- Environment and toolchain ---------------------------------------------
+# Usage: env_fail <message>
+# Report an environment problem and exit with status 2.
+env_fail() {
+  echo "verify: $1. Hint: run \`fvm install\`, then \`melos bootstrap\`, from the repo root." >&2
+  exit 2
+}
+
+# Usage: require_tool <tool>
+# Fail unless the tool is on PATH.
+require_tool() {
+  command -v "$1" >/dev/null || env_fail "missing tool: $1"
+}
+
+if [[ -f .fvmrc ]]; then
+  DART=(fvm dart)
+  FLUTTER=(fvm flutter)
+  [[ -e .fvm/flutter_sdk ]] || env_fail "missing .fvm SDK link"
+  require_tool fvm
+else
+  DART=(dart)
+  FLUTTER=(flutter)
+  require_tool flutter # Checked first so it is reported when both are absent.
+  require_tool dart
+fi
+
+# --- Scratch directory -----------------------------------------------------
+# Holds intermediate file lists and failing-command output; removed on exit.
+work_dir=$(mktemp -d)
+trap 'rm -rf "$work_dir"' EXIT
+
+# --- Package discovery -----------------------------------------------------
+# A package is any directory that contains a pubspec.yaml. Hidden directories
+# and build/ output are skipped, so vendored or generated code is not treated
+# as a package. `-exec dirname {} +` prints the directory of each match, and
+# `sort` keeps the package order stable.
+find . -mindepth 1 -name pubspec.yaml \
+  -not -path '*/.*' \
+  -not -path '*/build/*' \
+  -exec dirname {} + | sort >"$work_dir/package-dirs.txt"
+
+packages=()
+while IFS= read -r directory; do
+  packages+=("$directory")
+done <"$work_dir/package-dirs.txt"
+
+if [[ ${#packages[@]} -eq 0 ]]; then
+  env_fail "no pubspec.yaml found"
+fi
+
+# Every check needs resolved dependencies, so each package must be bootstrapped.
+for package in "${packages[@]}"; do
+  if [[ ! -f $package/.dart_tool/package_config.json &&
+        ! -f $package/.dart_tool/pub/workspace_ref.json ]]; then
+    env_fail "$package is not bootstrapped"
+  fi
 done
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-rc=0 failed=() began=$SECONDS
-run_in() { # stage dir cmd...: log a failing command's output with a header
-  local s=$1 d=$2 o
+
+# Usage: is_package <directory>
+# Succeed when the directory is one of the discovered package roots.
+is_package() {
+  local candidate
+  for candidate in "${packages[@]}"; do
+    if [[ $candidate == "$1" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Usage: needs_scoped_analyze <package>
+# Succeed for a workspace root or a package with nested packages. Those are
+# analysed by their own code dirs so nested packages aren't analysed twice.
+needs_scoped_analyze() {
+  local package=$1
+  local other
+  [[ -f $package/melos.yaml ]] && return 0
+  grep -q '^workspace:' "$package/pubspec.yaml" && return 0
+  for other in "${packages[@]}"; do
+    [[ $other == "$package"/* ]] && return 0
+  done
+  return 1
+}
+
+# Usage: package_owner <file>
+# Print the package directory that contains the file,
+# or nothing if the file is not inside a package.
+package_owner() {
+  local directory
+  directory=$(dirname "./$1")
+  # Walk up one directory at a time until a package root is reached.
+  while [[ $directory != . ]] && ! is_package "$directory"; do
+    directory=$(dirname "$directory")
+  done
+  if is_package "$directory"; then
+    printf '%s\n' "$directory"
+  fi
+}
+
+# --- Stage runner ----------------------------------------------------------
+failed_stages=()
+exit_code=0
+stage_started=$SECONDS
+
+# Usage: run_check <stage> <directory> <command...>
+# Run the command in the directory. If it fails, append its output to the
+# stage's log, which is printed at the end of the run.
+run_check() {
+  local stage=$1
+  local directory=$2
+  local output
   shift 2
-  o=$(cd "$d" && "$@" 2>&1) || printf '== %s: %s ==\n%s\n' "$d" "$*" "$o" >>"$tmp/$s.log"
+
+  # Run the command from `directory`. Nothing is logged on success.
+  if output=$(cd "$directory" && "$@" 2>&1); then
+    return 0
+  fi
+
+  {
+    printf '== %s: %s ==\n' "$directory" "$*"
+    printf '%s\n' "$output"
+  } >>"$work_dir/$stage.log"
 }
-report() { # stage: print its status line, timed from the previous line
-  local res=pass
-  [[ -s $tmp/$1.log ]] && { res=fail; rc=1; failed+=("$1"); }
-  printf '%-8s %s (%ss)\n' "$1:" "$res" $((SECONDS - began)); began=$SECONDS
+
+# Usage: report_stage <stage>
+# Print pass/fail and time it from the previous stage.
+report_stage() {
+  local stage=$1 result=pass
+  if [[ -s $work_dir/$stage.log ]]; then
+    result=fail
+    exit_code=1
+    failed_stages+=("$stage")
+  fi
+  printf '%-8s %s (%ss)\n' "$stage:" "$result" $((SECONDS - stage_started))
+  stage_started=$SECONDS
 }
-if ((all)); then
-  scope=(); for r in "${roots[@]}"; do [[ -d $r/test ]] && scope+=("$r"); done
+
+# Usage: add_test_package <package>
+# Add the package to the test scope unless it is already there.
+add_test_package() {
+  local existing
+  for existing in "${test_scope[@]}"; do
+    if [[ $existing == "$1" ]]; then
+      return 0
+    fi
+  done
+  test_scope+=("$1")
+}
+
+# --- Test scope and options ------------------------------------------------
+test_scope=()
+if ((run_all)); then
+  for package in "${packages[@]}"; do
+    if [[ -d $package/test ]]; then
+      test_scope+=("$package")
+    fi
+  done
 else
   base=HEAD
   if git rev-parse -q --verify "$VERIFY_BASE^{commit}" >/dev/null; then
-    base=$(git merge-base "$VERIFY_BASE" HEAD) || {
-      base=HEAD; echo "verify: no merge-base with $VERIFY_BASE, using changes against HEAD"; }
-  else echo "verify: $VERIFY_BASE not found, using changes against HEAD"; fi
-  declare -A seen; scope=()
-  while IFS= read -r -d '' f; do
-    d="./$f"; d=${d%/*}
-    until [[ -n ${isroot[$d]:-} || $d == . ]]; do d=${d%/*}; done
-    [[ -n ${isroot[$d]:-} && -d $d/test && -z ${seen[$d]:-} ]] && { seen[$d]=1; scope+=("$d"); }
-  done < <({ git diff --name-only -z "$base"; git ls-files -z --others --exclude-standard; })
+    if ! base=$(git merge-base "$VERIFY_BASE" HEAD); then
+      base=HEAD
+      echo "verify: no merge-base with $VERIFY_BASE, using changes against HEAD"
+    fi
+  else
+    echo "verify: $VERIFY_BASE not found, using changes against HEAD"
+  fi
+
+  # Ask git for changed and untracked files. `-z` separates names with NUL,
+  # so paths containing spaces survive; `read -d ''` reads one such name at a
+  # time.
+  {
+    git diff --name-only -z "$base"
+    git ls-files -z --others --exclude-standard
+  } >"$work_dir/changed-files.txt"
+
+  while IFS= read -r -d '' file; do
+    owner=$(package_owner "$file")
+    if [[ -n $owner && -d $owner/test ]]; then
+      add_test_package "$owner"
+    fi
+  done <"$work_dir/changed-files.txt"
 fi
-random=()
+
+random_order_args=()
 if ((VERIFY_RANDOM_ORDER)); then
-  seed=$((RANDOM * 32768 + RANDOM)); random=("--test-randomize-ordering-seed=$seed")
+  seed=$RANDOM
+  random_order_args=("--test-randomize-ordering-seed=$seed")
   echo "verify: random test order, seed $seed"
 fi
-if [[ -n $VERIFY_FORMAT_CMD ]]; then run_in format . bash -c "$VERIFY_FORMAT_CMD"; else
-  for r in "${roots[@]}"; do run_in format "$r" "${DART[@]}" format --output=none --set-exit-if-changed .; done
+
+# --- Stage 1: format -------------------------------------------------------
+if [[ -n $VERIFY_FORMAT_CMD ]]; then
+  run_check format . bash -c "$VERIFY_FORMAT_CMD"
+else
+  for package in "${packages[@]}"; do
+    run_check format "$package" "${DART[@]}" format --output=none --set-exit-if-changed .
+  done
 fi
-report format
-for r in "${roots[@]}"; do
-  if [[ -n ${ws[$r]:-} || -n ${nested[$r]:-} ]]; then
-    for d in lib bin test; do [[ -d $r/$d ]] && run_in analyze "$r" "${DART[@]}" analyze --fatal-infos "$d"; done
+report_stage format
+
+# --- Stage 2: static analysis ----------------------------------------------
+for package in "${packages[@]}"; do
+  if needs_scoped_analyze "$package"; then
+    for directory in lib bin test; do # Don't recurse into nested packages
+      if [[ -d $package/$directory ]]; then
+        run_check analyze "$package" "${DART[@]}" analyze --fatal-infos "$directory"
+      fi
+    done
   else
-    run_in analyze "$r" "${DART[@]}" analyze --fatal-infos .
+    run_check analyze "$package" "${DART[@]}" analyze --fatal-infos .
   fi
 done
-report analyze
-# Stage 3 (duplicate .arb keys) is wired when VERIFY_DUPLICATE_ARB_KEYS is set.
-if ((VERIFY_DUPLICATE_ARB_KEYS)); then :; fi
-for r in "${scope[@]}"; do run_in tests "$r" "${FLUTTER[@]}" test --no-pub -r failures-only "${random[@]}"; done
-if ((${#scope[@]})); then report tests
-else printf '%-8s %s (%ss)\n' "tests:" "skip (no changed packages; run scripts/verify.sh --all)" $((SECONDS - began)); fi
-for s in "${failed[@]}"; do echo; cat "$tmp/$s.log"; done
+report_stage analyze
+
+# --- Stage 3: duplicate .arb keys ------------------------------------------
+# Placeholder for ticket 02; read now so repos can set the flag early.
+if ((VERIFY_DUPLICATE_ARB_KEYS)); then
+  :
+fi
+
+# --- Stage 4: tests --------------------------------------------------------
+for package in "${test_scope[@]}"; do
+  run_check tests "$package" "${FLUTTER[@]}" test --no-pub -r failures-only "${random_order_args[@]}"
+done
+
+if ((${#test_scope[@]})); then
+  report_stage tests
+else
+  printf '%-8s %s (%ss)\n' "tests:" "skip (no changed packages; run scripts/verify.sh --all)" $((SECONDS - stage_started))
+fi
+
+# --- Failure details and hints ---------------------------------------------
+for stage in "${failed_stages[@]}"; do
+  echo
+  cat "$work_dir/$stage.log"
+done
+
 hints=()
-for s in "${failed[@]}"; do
-  case $s in
+for stage in "${failed_stages[@]}"; do
+  case $stage in
     format) hints+=("${DART[*]} format <files>") ;;
     analyze) hints+=("${DART[*]} fix --apply") ;;
   esac
 done
-if ((rc)); then hints+=("${VERIFY_GENERATE_CMDS[@]}"); fi
-if ((${#hints[@]})); then printf '\nHints:\n'; printf '  %s\n' "${hints[@]}"; fi
+if ((exit_code)) && ((${#VERIFY_GENERATE_CMDS[@]})); then
+  hints+=("${VERIFY_GENERATE_CMDS[@]}")
+fi
+
+if ((${#hints[@]})); then
+  printf '\nHints:\n'
+  printf '  %s\n' "${hints[@]}"
+fi
+
 echo
 echo "Integration tests are not run; see CONTRIBUTING.md."
-exit "$rc"
+exit "$exit_code"
