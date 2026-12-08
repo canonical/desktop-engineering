@@ -107,16 +107,18 @@ contains() {
   return 1
 }
 
-# Usage: needs_scoped_analyze <package>
-# Succeed for a workspace root or a package with nested packages. Those are
-# analysed by their own code dirs so nested packages aren't analysed twice.
-needs_scoped_analyze() {
+# Usage: is_workspace_root <package>
+is_workspace_root() {
   local package=$1
-  local other
   [[ -f $package/melos.yaml ]] && return 0
-  grep -q '^workspace:' "$package/pubspec.yaml" && return 0
+  grep -q '^workspace:' "$package/pubspec.yaml"
+}
+
+# Usage: has_nested_package <directory>
+has_nested_package() {
+  local directory=$1 other
   for other in "${packages[@]}"; do
-    [[ $other == "$package"/* ]] && return 0
+    [[ $other == "$directory"/* ]] && return 0
   done
   return 1
 }
@@ -159,6 +161,34 @@ run_check() {
     printf '== %s: %s ==\n' "$directory" "$*"
     printf '%s\n' "$output"
   } >>"$work_dir/$stage.log"
+}
+
+# Usage: analyze_owned_path <package> <directory-or-Dart-file>
+# Split only directories that would cross a package boundary. Keep sibling
+# directories and loose Dart files in scope without analysing child packages twice.
+analyze_owned_path() {
+  local package=$1 path=$2 entry target
+  if [[ $path != "$package" ]] && contains "$path" "${packages[@]}"; then
+    return 0
+  fi
+
+  if has_nested_package "$path"; then
+    for entry in "$path"/*; do
+      [[ ${entry##*/} != build && ! -L $entry ]] || continue
+      if [[ -d $entry || ( -f $entry && $entry == *.dart ) ]]; then
+        analyze_owned_path "$package" "$entry"
+      fi
+    done
+  else
+    target=.
+    if [[ $path != "$package" ]]; then
+      target=${path#"$package"/}
+      if [[ $target == -* ]]; then
+        target=./$target
+      fi
+    fi
+    run_check analyze "$package" "${DART[@]}" analyze --fatal-infos "$target"
+  fi
 }
 
 # Usage: print_status <stage> <result>
@@ -221,7 +251,7 @@ fi
 
 random_order_args=()
 if ((VERIFY_RANDOM_ORDER)); then
-  seed=$RANDOM
+  seed=$((RANDOM + 1))
   random_order_args=("--test-randomize-ordering-seed=$seed")
   echo "verify: random test order, seed $seed"
 fi
@@ -238,14 +268,14 @@ report_stage format
 
 # --- Stage 2: static analysis ----------------------------------------------
 for package in "${packages[@]}"; do
-  if needs_scoped_analyze "$package"; then
-    for directory in lib bin test; do # Don't recurse into nested packages
+  if is_workspace_root "$package"; then
+    for directory in lib bin test; do
       if [[ -d $package/$directory ]]; then
-        run_check analyze "$package" "${DART[@]}" analyze --fatal-infos "$directory"
+        analyze_owned_path "$package" "$package/$directory"
       fi
     done
   else
-    run_check analyze "$package" "${DART[@]}" analyze --fatal-infos .
+    analyze_owned_path "$package" "$package"
   fi
 done
 report_stage analyze

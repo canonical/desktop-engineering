@@ -266,17 +266,31 @@ class VerifyTests(unittest.TestCase):
 
     def test_nested_package_is_analysed_per_directory(self):
         parent = Path("packages/alpha")
+        child = parent / "tool" / "example"
         self.package(parent)
-        self.package(parent / "example")
+        self.package(child)
+        self.write(parent / "tool" / "generate.dart", "void main() {}\n")
+        self.write(parent / "root.dart", "void main() {}\n")
         self.install_verify()
         self.commit()
         result = self.run_verify("--all")
         self.assert_passes(result, "format", "analyze", "tests")
-        arguments = [a for cwd, a in self.calls_for("dart", "analyze") if cwd == (self.repo / parent).resolve()]
         self.assertCountEqual(
-            arguments,
-            [["analyze", "--fatal-infos", "lib"], ["analyze", "--fatal-infos", "test"]],
+            self.calls_for("dart", "analyze"),
+            [
+                ((self.repo / parent).resolve(), ["analyze", "--fatal-infos", target])
+                for target in ("lib", "test", "root.dart", "tool/generate.dart")
+            ] + [((self.repo / child).resolve(), ["analyze", "--fatal-infos", "."])],
         )
+
+    def test_random_order_prints_a_positive_replay_seed(self):
+        # Force the lowest possible draw without relying on Bash's PRNG sequence.
+        self.single_with_conf("VERIFY_RANDOM_ORDER=1\nunset RANDOM\nRANDOM=0\n")
+        result = self.run_verify("--all")
+        self.assert_passes(result, "tests")
+        self.assertIn("verify: random test order, seed 1\n", result.stdout)
+        _, arguments = self.calls_for("flutter", "test")[0]
+        self.assertIn("--test-randomize-ordering-seed=1", arguments)
 
     def test_melos_fixture_analyses_each_package_not_workspace_root(self):
         self.melos_packages(("alpha", "beta"))
