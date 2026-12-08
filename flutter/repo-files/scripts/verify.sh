@@ -108,6 +108,7 @@ contains() {
 }
 
 # Usage: is_workspace_root <package>
+# Succeed when the package is a workspace root (melos or a pub `workspace:`).
 is_workspace_root() {
   local package=$1
   [[ -f $package/melos.yaml ]] && return 0
@@ -115,6 +116,7 @@ is_workspace_root() {
 }
 
 # Usage: has_nested_package <directory>
+# Succeed when another discovered package lives under the directory.
 has_nested_package() {
   local directory=$1 other
   for other in "${packages[@]}"; do
@@ -163,32 +165,42 @@ run_check() {
   } >>"$work_dir/$stage.log"
 }
 
-# Usage: analyze_owned_path <package> <directory-or-Dart-file>
-# Split only directories that would cross a package boundary. Keep sibling
-# directories and loose Dart files in scope without analysing child packages twice.
+# Usage: run_analyze <package> <path>
+# Run dart analyze on <path>, expressed relative to the package root.
+run_analyze() {
+  local package=$1 path=$2 target
+  target=$(realpath --relative-to="$package" -- "$path")
+  # A leading `-` would be read as an analyze option, not a path.
+  if [[ $target == -* ]]; then
+    target=./$target
+  fi
+  run_check analyze "$package" "${DART[@]}" analyze --fatal-infos "$target"
+}
+
+# Usage: analyze_owned_path <package> <path>
+# Analyze <path> without entering nested packages. A subtree with no nested
+# package is analyzed in one call; otherwise walk one level down and recurse.
 analyze_owned_path() {
-  local package=$1 path=$2 entry target
+  local package=$1 path=$2 entry
+
+  # Nested package roots are analyzed on their own, never from the parent.
   if [[ $path != "$package" ]] && contains "$path" "${packages[@]}"; then
     return 0
   fi
 
-  if has_nested_package "$path"; then
-    for entry in "$path"/*; do
-      [[ ${entry##*/} != build && ! -L $entry ]] || continue
-      if [[ -d $entry || ( -f $entry && $entry == *.dart ) ]]; then
-        analyze_owned_path "$package" "$entry"
-      fi
-    done
-  else
-    target=.
-    if [[ $path != "$package" ]]; then
-      target=${path#"$package"/}
-      if [[ $target == -* ]]; then
-        target=./$target
-      fi
-    fi
-    run_check analyze "$package" "${DART[@]}" analyze --fatal-infos "$target"
+  if ! has_nested_package "$path"; then
+    run_analyze "$package" "$path"
+    return 0
   fi
+
+  for entry in "$path"/*; do
+    if [[ $entry == */build || -L $entry ]]; then
+      continue
+    fi
+    if [[ -d $entry || ( -f $entry && $entry == *.dart ) ]]; then
+      analyze_owned_path "$package" "$entry"
+    fi
+  done
 }
 
 # Usage: print_status <stage> <result>
