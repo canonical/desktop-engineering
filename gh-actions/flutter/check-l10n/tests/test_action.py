@@ -89,6 +89,35 @@ class CheckL10nTests(unittest.TestCase):
             self.run_checker(), "packages/widgets/l10n/app_en.arb",
         )
 
+    def test_checker_tracks_nested_keys_escapes_and_lines(self):
+        self.write("l10n/app_en.arb", r'''{
+  "name": "a value with { braces } and \"quotes\":",
+  "first": {"name": "one"},
+  "second": [{
+    "name": "two",
+    "\u006eame"
+      : "three"
+  }],
+  "name": "four"
+}''')
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            'l10n/app_en.arb:6: duplicate key "name"',
+            'l10n/app_en.arb:9: duplicate key "name"',
+        ])
+
+    def test_checker_accepts_same_key_in_separate_objects(self):
+        self.write("l10n/app_en.arb", '{"name": 1, "nested": [{"name": 2}, {"name": 3}]}')
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_checker_reports_invalid_json_before_scanning(self):
+        self.write("l10n/app_en.arb", '{"name": 1,')
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("l10n/app_en.arb:1: invalid ARB JSON:", result.stderr)
+
     def test_checker_skips_hidden_and_generated_directories(self):
         self.write("l10n/app_en.arb", CLEAN_ARB)
         for directory in (".hidden", "build", ".dart_tool", ".fvm"):

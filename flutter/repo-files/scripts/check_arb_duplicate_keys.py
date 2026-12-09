@@ -13,10 +13,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
 SKIPPED_DIRECTORIES = {"build", ".dart_tool", ".fvm"}
+
+# Find complete JSON strings (including escapes), object boundaries, and lines.
+JSON_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|[{}\n]')
+# In valid JSON, a string followed by optional whitespace and a colon is a key.
+KEY_SUFFIX = re.compile(r"[ \t\r\n]*:")
 
 
 def iter_arb_files(root: Path):
@@ -32,63 +38,31 @@ def iter_arb_files(root: Path):
                 yield Path(directory) / name
 
 
-def skip_whitespace(text: str, index: int, line: int) -> tuple[int, int]:
-    while index < len(text) and text[index] in " \t\r\n":
-        if text[index] == "\n":
-            line += 1
-        index += 1
-    return index, line
-
-
 def duplicate_locations(text: str) -> list[tuple[str, int]]:
     """Return (key, line) for each duplicate key in valid JSON text.
 
-    The parsed document knows which keys are duplicated, but json does not
-    expose their positions. This scan only tracks object boundaries and key
-    strings, so it can pair each duplicate with its line.
+    The JSON parser does not expose key positions, so scan the validated text
+    while keeping a separate set of keys for each nested object.
     """
     duplicates: list[tuple[str, int]] = []
     objects: list[set[str]] = []
-    index = 0
     line = 1
-    while index < len(text):
-        character = text[index]
-        if character == "\n":
+
+    for match in JSON_TOKEN.finditer(text):
+        token = match.group()
+        if token == "\n":
             line += 1
-            index += 1
-        elif character == "{":
+        elif token == "{":
             objects.append(set())
-            index += 1
-        elif character == "}":
-            if objects:
-                objects.pop()
-            index += 1
-        elif character == '"':
-            start = index
-            start_line = line
-            index += 1
-            while index < len(text):
-                if text[index] == "\\":
-                    index += 2
-                elif text[index] == "\n":
-                    line += 1
-                    index += 1
-                elif text[index] == '"':
-                    index += 1
-                    break
-                else:
-                    index += 1
-            literal = text[start:index]
-            next_index, next_line = skip_whitespace(text, index, line)
-            if next_index < len(text) and text[next_index] == ":" and objects:
-                key = json.loads(literal)
-                if key in objects[-1]:
-                    duplicates.append((key, start_line))
-                else:
-                    objects[-1].add(key)
-            index, line = next_index, next_line
-        else:
-            index += 1
+        elif token == "}":
+            objects.pop()
+        elif KEY_SUFFIX.match(text, match.end()):
+            # Decode escapes so, for example, "name" and "\u006eame" match.
+            key = json.loads(token)
+            if key in objects[-1]:
+                duplicates.append((key, line))
+            else:
+                objects[-1].add(key)
     return duplicates
 
 
@@ -99,18 +73,8 @@ def check_file(path: Path, display_path: Path) -> int:
         print(f"{display_path}: cannot read: {error}", file=sys.stderr)
         return 1
 
-    duplicate_keys: set[str] = set()
-
-    def record_duplicates(pairs):
-        seen: set[str] = set()
-        for key, _ in pairs:
-            if key in seen:
-                duplicate_keys.add(key)
-            seen.add(key)
-        return dict(pairs)
-
     try:
-        json.loads(text, object_pairs_hook=record_duplicates)
+        json.loads(text)
     except json.JSONDecodeError as error:
         print(
             f"{display_path}:{error.lineno}: invalid ARB JSON: {error.msg}",
@@ -118,20 +82,10 @@ def check_file(path: Path, display_path: Path) -> int:
         )
         return 1
 
-    if not duplicate_keys:
-        return 0
-
-    found = False
-    for key, line in duplicate_locations(text):
-        if key in duplicate_keys:
-            print(f"{display_path}:{line}: duplicate key {json.dumps(key)}")
-            found = True
-    if not found:
-        # A valid JSON document always yields a location above; keep a
-        # line-less fallback so an unexpected mismatch still fails the check.
-        for key in sorted(duplicate_keys):
-            print(f"{display_path}: duplicate key {json.dumps(key)}")
-    return 1
+    duplicates = duplicate_locations(text)
+    for key, line in duplicates:
+        print(f"{display_path}:{line}: duplicate key {json.dumps(key)}")
+    return int(bool(duplicates))
 
 
 def main() -> int:
