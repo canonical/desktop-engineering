@@ -1,0 +1,70 @@
+name: Test Launchpad snap rebuild action
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - gh-actions/snap/launchpad-rebuild/**
+      - .github/workflows/test-snap-launchpad-rebuild.yaml
+  pull_request:
+    paths:
+      - gh-actions/snap/launchpad-rebuild/**
+      - .github/workflows/test-snap-launchpad-rebuild.yaml
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - scenario: opaque credentials
+            expect-install: 'yes'
+            credentials: test-credentials
+          - scenario: empty credentials
+            credentials: ''
+          - scenario: architecture without series
+            arch: amd64
+            credentials: test-credentials
+    name: Validate ${{ matrix.scenario }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Block snap installation and execution
+        shell: bash
+        run: |
+          bin="$(mktemp -d "$RUNNER_TEMP/launchpad-rebuild-test-XXXXXXXX")"
+          cat > "$bin/snap" <<'SH'
+          #!/usr/bin/env bash
+          touch "$RUNNER_TEMP/launchpad-rebuild-attempted"
+          exit 1
+          SH
+          cp "$bin/snap" "$bin/sudo"
+          chmod +x "$bin/snap" "$bin/sudo"
+          echo "$bin" >> "$GITHUB_PATH"
+
+      - uses: ./gh-actions/snap/launchpad-rebuild
+        id: rebuild
+        continue-on-error: true
+        with:
+          snap-name: test-recipe
+          credentials: ${{ matrix.credentials }}
+          arch: ${{ matrix.arch }}
+
+      - name: Verify credentials are treated as opaque input
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.rebuild.outcome }}
+          EXPECT_INSTALL: ${{ matrix.expect-install }}
+        run: |
+          test "$OUTCOME" = failure
+          if [[ "$EXPECT_INSTALL" == yes ]]; then
+            test -e "$RUNNER_TEMP/launchpad-rebuild-attempted"
+          else
+            test ! -e "$RUNNER_TEMP/launchpad-rebuild-attempted"
+          fi

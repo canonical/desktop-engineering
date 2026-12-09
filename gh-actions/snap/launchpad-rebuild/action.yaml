@@ -1,0 +1,133 @@
+name: Request a Launchpad snap rebuild
+description: Queue a build of an existing Launchpad snap recipe using lp-build-snap.
+
+inputs:
+  snap-name:
+    description: Name of the Launchpad snap recipe.
+    required: true
+  credentials:
+    description: Raw contents of a launchpadlib OAuth credentials file for production Launchpad.
+    required: true
+  launchpad-owner:
+    description: Launchpad user or team that owns the recipe, without the leading tilde.
+    default: desktop-snappers
+  arch:
+    description: Build architecture. Set series as well to request a single build.
+    default: ""
+  series:
+    description: Ubuntu series for a single-architecture build. Requires arch.
+    default: ""
+  core-channel:
+    description: Store channel for core on the Launchpad builder.
+    default: stable
+  snapcraft-channel:
+    description: Store channel for Snapcraft on the Launchpad builder.
+    default: stable
+  lp-build-snap-channel:
+    description: Store channel from which to install the lp-build-snap tool on the runner.
+    default: stable
+  timeout:
+    description: Maximum time in seconds to wait for lp-build-snap to submit the request.
+    default: "300"
+
+outputs:
+  build-request-url:
+    description: Launchpad URL printed by lp-build-snap for the build request or individual build.
+    value: ${{ steps.request.outputs.build-request-url }}
+
+runs:
+  using: composite
+  steps:
+    - name: Validate rebuild inputs
+      shell: bash --noprofile --norc -euo pipefail {0}
+      env:
+        LP_SNAP_NAME: ${{ inputs.snap-name }}
+        LP_OWNER: ${{ inputs.launchpad-owner }}
+        LP_ARCH: ${{ inputs.arch }}
+        LP_SERIES: ${{ inputs.series }}
+        LP_TIMEOUT: ${{ inputs.timeout }}
+        LP_CREDENTIALS: ${{ inputs.credentials }}
+      run: |
+        if [[ "$RUNNER_OS" != Linux || "$RUNNER_ARCH" != X64 ]]; then
+          echo '::error::lp-build-snap requires a Linux x64 runner.'
+          exit 1
+        fi
+        if [[ ! "$LP_SNAP_NAME" =~ [^[:space:]] || ! "$LP_OWNER" =~ [^[:space:]] ]]; then
+          echo '::error::snap-name and launchpad-owner must not be blank.'
+          exit 1
+        fi
+        if [[ ( -n "$LP_ARCH" && -z "$LP_SERIES" ) || ( -z "$LP_ARCH" && -n "$LP_SERIES" ) ]]; then
+          echo '::error::arch and series must be provided together.'
+          exit 1
+        fi
+        if [[ ! "$LP_TIMEOUT" =~ ^[1-9][0-9]*$ ]]; then
+          echo '::error::timeout must be a positive whole number of seconds.'
+          exit 1
+        fi
+
+        if [[ -z "$LP_CREDENTIALS" ]]; then
+          echo '::error::Pass a Launchpad credentials file as the credentials input.'
+          exit 1
+        fi
+
+    - name: Install lp-build-snap
+      shell: bash
+      env:
+        SNAP_CHANNEL: ${{ inputs.lp-build-snap-channel }}
+      run: sudo snap install lp-build-snap --channel="$SNAP_CHANNEL"
+
+    - name: Request Launchpad build
+      id: request
+      shell: bash --noprofile --norc -euo pipefail {0}
+      env:
+        LP_SNAP_NAME: ${{ inputs.snap-name }}
+        LP_OWNER: ${{ inputs.launchpad-owner }}
+        LP_ARCH: ${{ inputs.arch }}
+        LP_SERIES: ${{ inputs.series }}
+        LP_CORE_CHANNEL: ${{ inputs.core-channel }}
+        LP_SNAPCRAFT_CHANNEL: ${{ inputs.snapcraft-channel }}
+        LP_TIMEOUT: ${{ inputs.timeout }}
+        LP_CREDENTIALS: ${{ inputs.credentials }}
+      run: |
+        credentials_file="$HOME/snap/lp-build-snap/current/snap-builds/credentials"
+        install -D -m 600 /dev/null "$credentials_file"
+        printf '%s' "$LP_CREDENTIALS" > "$credentials_file"
+        unset LP_CREDENTIALS
+
+        args=("--lpname=$LP_OWNER" "--credentials=$credentials_file")
+        if [[ -n "$LP_ARCH" ]]; then
+          args+=("--arch=$LP_ARCH" "--series=$LP_SERIES")
+        fi
+        if [[ -n "$LP_CORE_CHANNEL" ]]; then
+          args+=("--core-channel=$LP_CORE_CHANNEL")
+        fi
+        if [[ -n "$LP_SNAPCRAFT_CHANNEL" ]]; then
+          args+=("--snapcraft-channel=$LP_SNAPCRAFT_CHANNEL")
+        fi
+
+        # Keep browser authorization URLs and credential-related errors out of the log.
+        result="$(timeout --kill-after=60s "${LP_TIMEOUT}s" snap run lp-build-snap "${args[@]}" -- "$LP_SNAP_NAME" </dev/null 2>/dev/null)" || {
+          status=$?
+          if [[ "$status" == 124 || "$status" == 137 ]]; then
+            echo '::error::lp-build-snap timed out. Check the Launchpad credentials and check the recipe for a pending request before retrying.'
+          else
+            echo "::error::lp-build-snap failed (exit $status). Check the credentials, Launchpad permissions, recipe name and build options."
+          fi
+          exit "$status"
+        }
+
+        marker='is building under: '
+        url=''
+        while IFS= read -r line; do
+          if [[ "$line" == *"$marker"?* ]]; then
+            url="${line#*"$marker"}"
+            break
+          fi
+        done <<< "$result"
+        if [[ -z "$url" ]]; then
+          echo '::error::lp-build-snap returned no recognized build URL. Check the recipe for a pending request before retrying.'
+          exit 1
+        fi
+
+        printf 'build-request-url=%s\n' "$url" >> "$GITHUB_OUTPUT"
+        printf 'Launchpad build URL: %s\n' "$url"
