@@ -255,7 +255,21 @@ else
 
   while IFS= read -r -d '' file; do
     owner=$(package_owner "$file")
-    if [[ -n $owner && -d $owner/test ]] && ! contains "$owner" "${test_scope[@]}"; then
+    [[ -n $owner ]] || continue
+
+    # A workspace-level file (melos.yaml, the root pubspec.yaml, shared analysis
+    # configuration, ...) can affect every member package, so run all of their
+    # tests. A workspace root usually has no test/ directory of its own.
+    if is_workspace_root "$owner"; then
+      for package in "${packages[@]}"; do
+        if [[ $package == "$owner"/* && -d $package/test ]] &&
+          ! contains "$package" "${test_scope[@]}"; then
+          test_scope+=("$package")
+        fi
+      done
+    fi
+
+    if [[ -d $owner/test ]] && ! contains "$owner" "${test_scope[@]}"; then
       test_scope+=("$owner")
     fi
   done <"$work_dir/changed-files.txt"

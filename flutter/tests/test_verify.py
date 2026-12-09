@@ -301,6 +301,17 @@ class VerifyTests(unittest.TestCase):
             analyzed, {(self.repo / "packages" / name).resolve() for name in ("alpha", "beta")},
         )
 
+    def test_workspace_level_change_runs_every_member_package_test(self):
+        base = self.melos_packages(("alpha", "beta"))
+        # The Melos root has no test/ directory of its own, but this change can
+        # affect every member package.
+        self.write("melos.yaml", "name: workspace\npackages:\n  - packages/**\n# changed\n")
+        result = self.run_verify(VERIFY_BASE=base)
+        self.assert_passes(result, "tests")
+        self.assertEqual(
+            {cwd.name for cwd, _ in self.calls_for("flutter", "test")}, {"alpha", "beta"},
+        )
+
     def test_staged_change_reverted_in_worktree_still_scopes_package(self):
         base = self.melos_packages(("alpha", "beta"))
         self.write("packages/alpha/lib/main.dart", "void main() { changed(); }\n")
