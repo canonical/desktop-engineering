@@ -181,3 +181,14 @@ PYTHONDONTWRITEBYTECODE=1 /tmp/weblate-tests/bin/python -m unittest discover \
   -s gh-actions/flutter/weblate-l10n/tests -p 'test_*.py' -v
 ```
 
+## Checking localization files
+
+The `check-l10n` action fails a job when an `.arb` file repeats a key. It can
+also fail when generated localization files are out of date. The
+[action's README](check-l10n/README.md) lists what it checks, its inputs, and
+how it interacts with Weblate.
+
+```yaml
+- uses: canonical/desktop-engineering/gh-actions/flutter/check-l10n@main
+```
+
