@@ -38,6 +38,8 @@ jobs:
       - uses: canonical/desktop-engineering/gh-actions/flutter/check-l10n@main
 ```
 
+Replace `@main` with a commit SHA to pin the action version.
+
 The action checks the directory it runs in, so run it after checking out the
 repository. It needs `python3`, which the hosted `ubuntu` runners provide.
 
@@ -53,6 +55,8 @@ repository. It needs `python3`, which the hosted `ubuntu` runners provide.
 With `check-stale-generated: 'true'`, the action runs `generate-command`.
 The job fails if that command fails, or if it changes the repository. The
 change is detected with `gh-actions/common/has-diff` and `fail-on-diff: true`.
+The diff covers the whole working tree, so changes that earlier steps made to
+tracked files also fail the job. Run the action before any step that edits them.
 Set up Flutter and Melos before the action, for example with
 `gh-actions/flutter/setup`. Leave this option off when the generated files are
 listed in `.gitignore`: the diff cannot see files that Git ignores.

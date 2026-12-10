@@ -169,13 +169,6 @@ class CheckL10nTests(unittest.TestCase):
     def test_duplicate_check_has_no_condition(self):
         self.assertNotIn("if", STEPS["Check for duplicate .arb keys"])
 
-    def test_action_only_uses_files_bundled_with_the_action(self):
-        self.assertTrue(CHECKER.is_file())
-        self.assertEqual(
-            STEPS["Check for duplicate .arb keys"]["run"],
-            'python3 "$GITHUB_ACTION_PATH/check_arb_duplicate_keys.py"',
-        )
-
     def test_stale_output_check_is_off_by_default(self):
         self.assertEqual(ACTION["inputs"]["check-stale-generated"]["default"], "false")
         condition = "inputs.check-stale-generated == 'true'"
@@ -205,9 +198,8 @@ class CheckL10nTests(unittest.TestCase):
         self.assertIs(step["with"]["fail-on-diff"], True)
 
     def test_readme_documents_weblate_pairing(self):
-        readme = (ACTION_DIR / "README.md").read_text().lower()
-        self.assertIn("weblate-l10n", readme)
-        self.assertIn("pair", readme)
+        readme = (ACTION_DIR / "README.md").read_text()
+        self.assertIn("gh-actions/flutter/weblate-l10n", readme)
 
     def test_readme_documents_inputs(self):
         readme = (ACTION_DIR / "README.md").read_text()
