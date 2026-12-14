@@ -95,8 +95,10 @@ Disable all three caches for troubleshooting:
 
 #### Melos behavior
 
-Melos is only set up when the repository contains a `melos.yaml`, and the setup
-is opinionated about the version to keep all repositories on the same approach:
+Melos is only set up when the repository contains a `melos.yaml` (Melos 6 and
+older), or a root `pubspec.yaml` with a top-level `melos:` key (Melos 7+ with
+pub workspaces). The setup is opinionated about the version to keep all
+repositories on the same approach:
 
 1. The version is parsed from the `melos` entry in `pubspec.lock`.
 2. If there is no locked version, the setup **fails** - melos is never floated

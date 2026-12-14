@@ -64,7 +64,9 @@ runs:
 
         echo "fvm=true" >> "$GITHUB_OUTPUT"
         echo "flutter-version=$FLUTTER_VERSION" >> "$GITHUB_OUTPUT"
-        if [[ -f "./melos.yaml" ]]; then
+        # Melos 7+ reads its config from a top-level `melos:` key in the root
+        # pubspec.yaml (pub workspaces); older versions use melos.yaml.
+        if [[ -f "./melos.yaml" ]] || { [[ -f "./pubspec.yaml" ]] && grep -q '^melos:' ./pubspec.yaml; }; then
           echo "Melos detected"
           echo "melos=true" >> "$GITHUB_OUTPUT"
         fi
