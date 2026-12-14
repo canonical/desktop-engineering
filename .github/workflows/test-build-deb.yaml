@@ -121,7 +121,10 @@ jobs:
           set -eu
 
           PKG=debianutils
-          pull-lp-source --download-only "$PKG"
+          # Fetch the source for the release the build image runs, not the
+          # development series, so its build dependencies are installable.
+          RELEASE=$(docker run --rm "$UBUNTU_IMAGE" sh -c '. /etc/os-release && echo "$VERSION_CODENAME"')
+          pull-lp-source --download-only "$PKG" "$RELEASE"
           dpkg-source -x "$PKG"*.dsc pkg-src
           rm -rfv "${PKG}_"*.{dsc,debian.}*
 
