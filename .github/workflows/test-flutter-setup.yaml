@@ -1,0 +1,33 @@
+name: Test Flutter setup action
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - gh-actions/flutter/setup/**
+      - .github/workflows/test-flutter-setup.yaml
+  pull_request:
+    paths:
+      - gh-actions/flutter/setup/**
+      - .github/workflows/test-flutter-setup.yaml
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    name: Flutter setup tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Run action script tests
+        shell: bash --noprofile --norc -euo pipefail {0}
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/flutter-setup-tests"
+          "$RUNNER_TEMP/flutter-setup-tests/bin/python" -m pip install PyYAML==6.0.2
+          "$RUNNER_TEMP/flutter-setup-tests/bin/python" -m unittest discover \
+            -s gh-actions/flutter/setup/tests -p 'test_*.py' -v

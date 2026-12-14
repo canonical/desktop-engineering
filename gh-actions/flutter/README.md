@@ -95,14 +95,24 @@ Disable all three caches for troubleshooting:
 
 #### Melos behavior
 
-Melos is only set up when the repository contains a `melos.yaml`, and the setup
-is opinionated about the version to keep all repositories on the same approach:
+Melos is set up when the repository contains a `melos.yaml` or a top-level
+`melos:` configuration in the root `pubspec.yaml`. The setup is opinionated
+about the version to keep all repositories on the same approach:
 
-1. The version is parsed from the `melos` entry in `pubspec.lock`.
-2. If there is no locked version, the setup **fails** - melos is never floated
+1. The version is parsed from the `melos` entry in the root `pubspec.lock`.
+2. The locked version determines which configuration is required. Melos 6 and
+   older use `melos.yaml`; Melos 7 and newer read their configuration from the
+   root `pubspec.yaml` and use Dart pub workspaces. If both files contain
+   configuration during a migration, the locked version decides which one is
+   used. A mismatch between the locked version and the available configuration
+   fails with a migration hint.
+3. If there is no locked version, the setup **fails** - melos is never floated
    on `latest`, because an untested melos release breaking CI causes
-   hard-to-debug issues. Add melos to your dev dependencies and commit
+   hard-to-debug issues. Add melos to your dev dependencies and commit the root
    `pubspec.lock`.
+4. The locked version is globally activated and
+   `melos bootstrap --enforce-lockfile` is run. For Melos 7 and newer this
+   bootstraps the pub workspace using the root lockfile.
 
 ## Regenerating Weblate localizations
 

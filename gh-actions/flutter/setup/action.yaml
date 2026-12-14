@@ -64,10 +64,65 @@ runs:
 
         echo "fvm=true" >> "$GITHUB_OUTPUT"
         echo "flutter-version=$FLUTTER_VERSION" >> "$GITHUB_OUTPUT"
+
+        HAS_MELOS_YAML=false
         if [[ -f "./melos.yaml" ]]; then
-          echo "Melos detected"
-          echo "melos=true" >> "$GITHUB_OUTPUT"
+          HAS_MELOS_YAML=true
         fi
+
+        HAS_MELOS_CONFIG=false
+        if [[ -f "./pubspec.yaml" ]] && awk '
+          /^[[:space:]]*#/ { next }
+          /^[[:space:]]*$/ { next }
+          /^(melos|"melos"|'\''melos'\'')[[:space:]]*:/ { found=1; exit }
+          END { exit !found }
+        ' pubspec.yaml; then
+          HAS_MELOS_CONFIG=true
+        fi
+
+        if [[ "$HAS_MELOS_YAML" == "false" && "$HAS_MELOS_CONFIG" == "false" ]]; then
+          exit 0
+        fi
+
+        MELOS_VERSION=""
+        if [[ -f "./pubspec.lock" ]]; then
+          MELOS_VERSION=$(awk '
+            /^  melos:[[:space:]]*$/ { in_melos=1; next }
+            in_melos && /^  [^[:space:]]/ { exit }
+            in_melos && /^    version:/ { gsub(/"/, "", $2); print $2; exit }
+          ' pubspec.lock)
+        fi
+        if [[ -z "$MELOS_VERSION" ]]; then
+          echo "::error::No melos entry found in pubspec.lock."
+          echo "::error::Add melos to dev_dependencies and commit pubspec.lock."
+          exit 1
+        fi
+        if [[ ! "$MELOS_VERSION" =~ ^([0-9]+)\. ]]; then
+          echo "::error::Invalid Melos version '$MELOS_VERSION' in pubspec.lock."
+          exit 1
+        fi
+
+        MELOS_MAJOR=$((10#${BASH_REMATCH[1]}))
+        if (( MELOS_MAJOR >= 7 )); then
+          if [[ "$HAS_MELOS_CONFIG" != "true" ]]; then
+            echo "::error::Melos $MELOS_VERSION is locked, but pubspec.yaml has no top-level melos: configuration."
+            echo "::error::Melos 7 and newer read their configuration from pubspec.yaml. Move the melos.yaml configuration there or keep Melos 6."
+            exit 1
+          fi
+          MELOS_CONFIG=workspace
+        else
+          if [[ "$HAS_MELOS_YAML" != "true" ]]; then
+            echo "::error::Melos $MELOS_VERSION is locked, but no melos.yaml was found."
+            echo "::error::Melos 6 requires melos.yaml. To use the pubspec.yaml configuration, upgrade the locked Melos version to 7 or newer."
+            exit 1
+          fi
+          MELOS_CONFIG=legacy
+        fi
+
+        echo "Melos $MELOS_VERSION detected ($MELOS_CONFIG configuration)"
+        echo "melos=true" >> "$GITHUB_OUTPUT"
+        echo "melos-version=$MELOS_VERSION" >> "$GITHUB_OUTPUT"
+        echo "melos-config=$MELOS_CONFIG" >> "$GITHUB_OUTPUT"
 
     - name: Cache FVM
       id: cache-fvm
@@ -125,21 +180,14 @@ runs:
 
     - name: Install Melos
       if: ${{ steps.detect-files.outputs.melos == 'true' }}
+      env:
+        MELOS_VERSION: ${{ steps.detect-files.outputs.melos-version }}
+        MELOS_CONFIG: ${{ steps.detect-files.outputs.melos-config }}
       shell: bash --noprofile --norc -euo pipefail {0}
       run: |
-        # Parse the locked melos version from pubspec.lock: under the
-        # top-level "  melos:" package key, the first nested version field
-        if [[ -f "./pubspec.lock" ]]; then
-          VERSION=$(awk '/^  melos:/{f=1} f && /^    version:/{gsub(/"/, "", $2); print $2; exit}' pubspec.lock)
-        fi
-        if [[ -z "$VERSION" ]]; then
-          echo "::error::No melos entry found in pubspec.lock."
-          echo "::error::Add melos to dev_dependencies and commit pubspec.lock."
-          exit 1
-        fi
-        echo "Using melos $VERSION locked in pubspec.lock"
+        echo "Using melos $MELOS_VERSION locked in pubspec.lock ($MELOS_CONFIG configuration)"
 
-        dart pub global activate melos "$VERSION"
+        dart pub global activate melos "$MELOS_VERSION"
         echo "$HOME/.pub-cache/bin" >> "$GITHUB_PATH"
         dart pub global run melos bootstrap --enforce-lockfile
 
