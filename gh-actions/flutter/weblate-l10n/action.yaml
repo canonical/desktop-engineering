@@ -48,7 +48,7 @@ runs:
 
     - name: Check out Weblate branch
       if: steps.pull-request.outputs.eligible == 'true'
-      uses: actions/checkout@v6
+      uses: actions/checkout@v7
       with:
         repository: ${{ github.event.pull_request.head.repo.full_name }}
         ref: ${{ github.event.pull_request.head.sha }}
@@ -135,7 +135,7 @@ runs:
 
     - name: Set up Flutter
       if: steps.pull-request.outputs.eligible == 'true'
-      uses: canonical/desktop-engineering/gh-actions/flutter/setup@d308164fb6465ed98925bcef36c87475438d1fad
+      uses: canonical/desktop-engineering/gh-actions/flutter/setup@9bd60b1e5940c43159ea2c80952136f3efdc5cc6
       with:
         checkout: 'false'
 
