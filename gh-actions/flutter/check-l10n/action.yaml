@@ -1,0 +1,32 @@
+name: Check l10n
+description: Fails on duplicate .arb keys and optionally on stale generated localization files.
+
+inputs:
+  check-stale-generated:
+    description: Fail when the generate command leaves a diff.
+    required: false
+    default: 'false'
+  generate-command:
+    description: Command that regenerates localization files.
+    required: false
+    default: 'melos gen-l10n'
+
+runs:
+  using: composite
+  steps:
+    - name: Check for duplicate .arb keys
+      shell: bash --noprofile --norc -euo pipefail {0}
+      run: python3 "$GITHUB_ACTION_PATH/check_arb_duplicate_keys.py"
+
+    - name: Generate localization files
+      if: inputs.check-stale-generated == 'true'
+      shell: bash --noprofile --norc -euo pipefail {0}
+      env:
+        GENERATE_COMMAND: ${{ inputs.generate-command }}
+      run: bash --noprofile --norc -euo pipefail -c "$GENERATE_COMMAND"
+
+    - name: Check generated localization files are up to date
+      if: inputs.check-stale-generated == 'true'
+      uses: canonical/desktop-engineering/gh-actions/common/has-diff@main
+      with:
+        fail-on-diff: true
